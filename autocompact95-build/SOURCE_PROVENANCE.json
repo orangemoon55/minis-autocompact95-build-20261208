@@ -40,5 +40,16 @@
     "rollback_role_sha256": "4d25792497d5cc8339cfedd55d904e6760456b87428b979e86fa38f28bfda229",
     "native_source_probe": "modified/reapplied 17/17 exit 0; source contracts only",
     "native_source_rollback": "actual rollback restored original hashes and expected upstream source-probe exit 1"
-  }
+  },
+  "build_retries": [
+    {
+      "authorization": "2026-12-08 user explicitly requested continued packaging after the first terminal failure",
+      "new_branch": "builds/autocompact95-20261208-2016-lld-fix-once",
+      "change_scope": ["workflow: install Homebrew lld and add its bin to PATH", "build helper: preflight aarch64-linux-gnu ELF64 shared-object link"],
+      "previous_run": 48049465456,
+      "previous_failure": "iSH VDSO clang rejected -fuse-ld=lld because lld was not installed",
+      "native_app_source_unchanged": true,
+      "dispatch_limit": 1
+    }
+  ]
 }
