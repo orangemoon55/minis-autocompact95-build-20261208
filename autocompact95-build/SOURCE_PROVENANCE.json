@@ -45,9 +45,24 @@
     {
       "authorization": "2026-12-08 user explicitly requested continued packaging after the first terminal failure",
       "new_branch": "builds/autocompact95-20261208-2016-lld-fix-once",
-      "change_scope": ["workflow: install Homebrew lld and add its bin to PATH", "build helper: preflight aarch64-linux-gnu ELF64 shared-object link"],
+      "change_scope": [
+        "workflow: install Homebrew lld and add its bin to PATH",
+        "build helper: preflight aarch64-linux-gnu ELF64 shared-object link"
+      ],
       "previous_run": 48049465456,
       "previous_failure": "iSH VDSO clang rejected -fuse-ld=lld because lld was not installed",
+      "native_app_source_unchanged": true,
+      "dispatch_limit": 1
+    },
+    {
+      "authorization": "2026-12-08 user continued after terminal rg failure",
+      "new_branch": "builds/autocompact95-20261208-2201-rg-fix-once",
+      "change_scope": [
+        "workflow: install Homebrew ripgrep and add its bin to PATH",
+        "workflow: command -v rg and rg --version preflight"
+      ],
+      "previous_run": 48064952209,
+      "previous_failure": "verify_native_products.py FileNotFoundError for rg",
       "native_app_source_unchanged": true,
       "dispatch_limit": 1
     }

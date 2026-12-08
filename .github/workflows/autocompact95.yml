@@ -49,9 +49,13 @@ jobs:
         run: python3 autocompact95-build/select_xcode.py
       - name: Install native build tools
         run: |
-          bash autocompact95-build/run_logged.sh tools brew install ninja llvm lld libarchive pkg-config meson
-          printf '%s\n' "$(brew --prefix llvm)/bin" "$(brew --prefix lld)/bin" >> "$GITHUB_PATH"
+          bash autocompact95-build/run_logged.sh tools brew install ninja llvm lld ripgrep libarchive pkg-config meson
+          printf '%s\n' "$(brew --prefix llvm)/bin" "$(brew --prefix lld)/bin" "$(brew --prefix ripgrep)/bin" >> "$GITHUB_PATH"
           printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$(brew --prefix libarchive)" >> "$GITHUB_ENV"
+      - name: Preflight ripgrep dependency
+        run: |
+          command -v rg
+          rg --version
       - name: Preflight aarch64 Linux shared ELF linker
         run: bash autocompact95-build/run_logged.sh lld-preflight bash autocompact95-build/preflight_lld.sh
       - name: Install exact Go toolchain
