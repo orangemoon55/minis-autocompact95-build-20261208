@@ -1,0 +1,221 @@
+diff --git a/src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift b/src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift
+--- a/src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift
++++ b/src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift
+@@ -620,6 +620,34 @@
+                 SessionActivityTracker.shared.updateLoopIteration(sid, iteration: turnCount + 1)
+             }
+ 
++            // AutoCompact95: prior stream/tools are committed; no next model
++            // request may pass the gate until same-session native compaction
++            // commits. Keep the normal runaway turn budget unchanged.
++            do {
++                if try await nativeAutoCompact95AtBoundary() {
++                    if let sealedIdx = messages.firstIndex(where: { $0.id == runMsgId }) {
++                        let sealed = messages[sealedIdx]
++                        sealed.isAwaitingModelResponse = false
++                        if sealed.blocks.isEmpty && sealed.content.isEmpty {
++                            messages.remove(at: sealedIdx)
++                        }
++                    }
++                    let fresh = ChatMessage(role: .assistant, content: "", blocks: [])
++                    fresh.isAwaitingModelResponse = true
++                    messages.append(fresh)
++                    msgIdx = messages.count - 1
++                    runMsgId = fresh.id
++                    committedBlockCount = 0
++                    self.committedBlockCount = 0
++                    self.prevCommittedBlockCount = 0
++                }
++            } catch {
++                appendSystemInfo("AutoCompact95: \(error.localizedDescription)", icon: "exclamationmark.triangle")
++                canResume = true
++                hitTurnLimit = false
++                break loopLabel
++            }
++
+             // [T-ios-inloop-compact-freeze] Re-anchor msgIdx by stable id every
+             // iteration. External mutations while the loop runs — in-loop
+             // compaction's divider insert / status-row removeAll, a mid-loop
+@@ -1021,6 +1049,9 @@
+             if let preset = takePresetToolStream(tools: tools) {
+                 stream = preset
+             } else {
++                // A scheduled preset is not a model round. Journal a real
++                // logical dispatch BEFORE sending; metadata failure is fatal.
++                try nativeAutoCompact95RecordDispatch()
+                 stream = try await streamWithGroupFallback(
+                     provider: provider,
+                     messages: contextHistory,
+@@ -2365,5 +2396,18 @@
+             }
+         }
+ 
++        // The 95th response can finish the whole turn. Compact here as well,
++        // after native response/tool persistence and all msgIdx mutations, so
++        // it does not have to wait for a 96th user request. Stopped tasks do
++        // not launch a summary call; their due counter survives for Resume.
++        if !Task.isCancelled && !userDidCancel && !delegationResultsMuted {
++            do {
++                _ = try await nativeAutoCompact95AtBoundary()
++            } catch {
++                appendSystemInfo("AutoCompact95: \(error.localizedDescription)", icon: "exclamationmark.triangle")
++                canResume = true
++            }
++        }
++
+     }
+ }
+diff --git a/src/ios/Agent/Chat/AIChatViewModel+Compaction.swift b/src/ios/Agent/Chat/AIChatViewModel+Compaction.swift
+--- a/src/ios/Agent/Chat/AIChatViewModel+Compaction.swift
++++ b/src/ios/Agent/Chat/AIChatViewModel+Compaction.swift
+@@ -2072,3 +2072,150 @@
+     func recordBreach(_ b: Breach) { recorded = b }
+     func breachReason() -> Breach? { recorded }
+ }
++// MARK: - AutoCompact95 native host (source integration, requires App rebuild)
++// A logical round is one non-preset streamWithGroupFallback dispatch. Native
++// summary/title calls and provider transport retries are excluded.
++private struct NativeAutoCompact95Record: Codable {
++    let schema: Int
++    let sessionID: String
++    let markerID: String?
++    var attempts: Int
++}
++
++extension AIChatViewModel {
++    private func nativeAutoCompact95Error(_ text: String) -> NSError {
++        NSError(domain: "AutoCompact95", code: 95,
++                userInfo: [NSLocalizedDescriptionKey: text])
++    }
++
++    private func nativeAutoCompact95URL(sessionID: String) throws -> URL {
++        guard let base = FileManager.default.urls(for: .applicationSupportDirectory,
++                                                  in: .userDomainMask).first else {
++            throw nativeAutoCompact95Error("Application Support is unavailable.")
++        }
++        let folder = base.appendingPathComponent("AutoCompact95", isDirectory: true)
++        try FileManager.default.createDirectory(at: folder,
++            withIntermediateDirectories: true,
++            attributes: [.posixPermissions: 0o700])
++        let name = Data(sessionID.utf8).base64EncodedString()
++            .replacingOccurrences(of: "/", with: "_")
++            .replacingOccurrences(of: "+", with: "-")
++        return folder.appendingPathComponent(name + ".json")
++    }
++
++    private func nativeAutoCompact95Save(_ record: NativeAutoCompact95Record) throws {
++        let path = try nativeAutoCompact95URL(sessionID: record.sessionID)
++        try JSONEncoder().encode(record).write(to: path,
++            options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
++        try FileManager.default.setAttributes([.posixPermissions: 0o600],
++                                              ofItemAtPath: path.path)
++    }
++
++    private func nativeAutoCompact95Record(allowCommittedMarkerChange: Bool = false) throws -> NativeAutoCompact95Record {
++        guard let sid = sessionId, !sid.isEmpty else {
++            throw nativeAutoCompact95Error("A persisted session is required before dispatch.")
++        }
++        let path = try nativeAutoCompact95URL(sessionID: sid)
++        let markerID = cachedLatestMarker?.id
++        let retained = effectiveAgentHistory().filter { $0.role == .assistant }.count
++        if FileManager.default.fileExists(atPath: path.path) {
++            var record = try JSONDecoder().decode(NativeAutoCompact95Record.self,
++                                                  from: Data(contentsOf: path))
++            guard record.schema == 1, record.sessionID == sid, record.attempts >= 0 else {
++                throw nativeAutoCompact95Error("Invalid counter state; request was not sent.")
++            }
++            if record.markerID == markerID { return record }
++            guard allowCommittedMarkerChange else {
++                throw nativeAutoCompact95Error("Native marker changed; recheck the durable boundary.")
++            }
++            record = NativeAutoCompact95Record(schema: 1, sessionID: sid,
++                                               markerID: markerID, attempts: retained)
++            try nativeAutoCompact95Save(record)
++            return record
++        }
++        let record = NativeAutoCompact95Record(schema: 1, sessionID: sid,
++                                               markerID: markerID, attempts: retained)
++        try nativeAutoCompact95Save(record)
++        return record
++    }
++
++    func nativeAutoCompact95RecordDispatch() throws {
++        var record = try nativeAutoCompact95Record()
++        guard record.attempts < 95 else {
++            throw nativeAutoCompact95Error("95 rounds reached; compact before the next request.")
++        }
++        record.attempts += 1
++        try nativeAutoCompact95Save(record)
++    }
++
++    /// Runs on the existing session scheduler after stream/tool persistence.
++    @MainActor
++    func nativeAutoCompact95AtBoundary() async throws -> Bool {
++        guard let observedSession = sessionId, !observedSession.isEmpty else {
++            throw nativeAutoCompact95Error("A persisted session is required at the compaction boundary.")
++        }
++        let observedMarker = cachedLatestMarker?.id
++        if let markerID = observedMarker {
++            guard let durable = await ChatStore.shared.getCompactMarker(id: markerID),
++                  durable.sessionId == observedSession else {
++                throw nativeAutoCompact95Error("Native marker is not durably committed.")
++            }
++        }
++        try Task.checkCancellation()
++        guard sessionId == observedSession, cachedLatestMarker?.id == observedMarker else {
++            throw nativeAutoCompact95Error("Session changed while validating the boundary.")
++        }
++        let record = try nativeAutoCompact95Record(allowCommittedMarkerChange: true)
++        guard record.sessionID == observedSession, record.attempts >= 95 else { return false }
++        try Task.checkCancellation()
++        guard !isCompacting, !userDidCancel, !delegationResultsMuted else {
++            throw nativeAutoCompact95Error("95-round compaction deferred; session is busy/stopping.")
++        }
++        var unpaired = Set<String>()
++        for message in agentHistory {
++            for part in message.parts {
++                switch part {
++                case .toolUse(let id, _, _, _):
++                    guard unpaired.insert(Self.pairingKey(id)).inserted else {
++                        throw nativeAutoCompact95Error("Duplicate unpaired tool call; not compacting.")
++                    }
++                case .toolResult(let id, _, _, _, _, _, _, _, _):
++                    unpaired.remove(Self.pairingKey(id))
++                default: break
++                }
++            }
++        }
++        guard unpaired.isEmpty else {
++            throw nativeAutoCompact95Error("Wait for all tool results before compaction.")
++        }
++        guard sessionId == observedSession else {
++            throw nativeAutoCompact95Error("Session changed before compaction.")
++        }
++        guard let anchor = messages.last(where: {
++            $0.role != .compactDivider && $0.role != .systemInfo && !$0.isCompactedHistory
++        })?.id else {
++            throw nativeAutoCompact95Error("No native compaction anchor is available.")
++        }
++        let markerBefore = cachedLatestMarker?.id
++        await compactBefore(anchor, allowDuringProcessing: true)
++        try Task.checkCancellation()
++        guard sessionId == observedSession else {
++            throw nativeAutoCompact95Error("Session changed during compaction.")
++        }
++        guard let marker = cachedLatestMarker, marker.id != markerBefore else {
++            throw nativeAutoCompact95Error("Native compaction did not create a new marker.")
++        }
++        guard let durable = await ChatStore.shared.getCompactMarker(id: marker.id),
++              durable.sessionId == record.sessionID else {
++            throw nativeAutoCompact95Error("Native compaction marker is not durable for this session.")
++        }
++        try Task.checkCancellation()
++        guard sessionId == record.sessionID, cachedLatestMarker?.id == marker.id else {
++            throw nativeAutoCompact95Error("Session or marker changed after durable compaction.")
++        }
++        guard try nativeAutoCompact95Record(allowCommittedMarkerChange: true).attempts < 95 else {
++            throw nativeAutoCompact95Error("Native history is still at 95 rounds; request not sent.")
++        }
++        return true
++    }
++}

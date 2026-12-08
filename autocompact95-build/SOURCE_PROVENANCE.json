@@ -1,0 +1,44 @@
+{
+  "repository": "https://github.com/OpenMinis/OpenMinis",
+  "commit": "1a71df0f381cefde80bf912b723de6f9831bc177",
+  "root_tree": "6d674d2a1db6081759ade38f338502d58e07541b",
+  "gitlinks": [
+    {
+      "path": "deps/ish",
+      "mode": "160000",
+      "type": "commit",
+      "sha": "0fd17a135e78b7a0cf08a4f5831217bbb76ed22f"
+    },
+    {
+      "path": "deps/proot",
+      "mode": "160000",
+      "type": "commit",
+      "sha": "8b31a69345730692f2f49a88694fdcaec78b2031"
+    }
+  ],
+  "changes": [
+    {
+      "path": "src/ios/Agent/Chat/AIChatViewModel+AgentLoop.swift",
+      "upstream_git_blob": "21313cc865a39e2ab446ecc9ae2f23e8ff4835f6",
+      "modified_git_blob": "8caa1c79dde67b0cfadd3d0d6d2d66dd4c6e65ed",
+      "modified_sha256": "7369ff82962734c7e3e9981afe532d2aa51a853b8bf76b48866b4fe9184b7d75",
+      "bytes": 158045
+    },
+    {
+      "path": "src/ios/Agent/Chat/AIChatViewModel+Compaction.swift",
+      "upstream_git_blob": "9c6697381cfd58e4f9db0e83715c5ab6275f5f00",
+      "modified_git_blob": "4427ea82151176a7db563f64f1f7ebd67f98c372",
+      "modified_sha256": "836c8cd65d25f3c00b00ae6c64648d9beab261772cdf8dd3de6bfaf8b3a2dea0",
+      "bytes": 125715
+    }
+  ],
+  "user_authorization": "2026-12-08 user selected cloud packaging in user_ask; independent public repository; one macOS Actions attempt; no existing repositories changed",
+  "source_transaction_evidence": {
+    "modified_role_sha256": "589fc20b34b9d410deed430795803588d8da1959a4793b5211ee538059e77de5",
+    "diff_role_sha256": "4c2015fe8d598680a8d18976c28833f50a2bcd028e62d93bb3a7efdb4cd44b5f",
+    "verification_role_sha256": "3ffcf81b98d0571cac4e9f6e4d51fd49aedd6ae93ed7dd3bac7d017080c24ac3",
+    "rollback_role_sha256": "4d25792497d5cc8339cfedd55d904e6760456b87428b979e86fa38f28bfda229",
+    "native_source_probe": "modified/reapplied 17/17 exit 0; source contracts only",
+    "native_source_rollback": "actual rollback restored original hashes and expected upstream source-probe exit 1"
+  }
+}

@@ -1,0 +1,138 @@
+name: AutoCompact95 iOS device package
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: Exact frozen build commit
+        required: true
+        type: string
+      build_intent:
+        description: Unique one-shot build authorization
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: autocompact95-device-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  native-device-build:
+    runs-on: macos-15
+    timeout-minutes: 180
+    env:
+      EXPECTED_SOURCE_COMMIT: ${{ inputs.source_commit }}
+      BUILD_INTENT: ${{ inputs.build_intent }}
+      GOTOOLCHAIN: local
+      GOFLAGS: -mod=readonly
+      HOMEBREW_NO_AUTO_UPDATE: '1'
+    steps:
+      - name: Checkout immutable requested source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          persist-credentials: false
+          submodules: false
+      - name: Verify exact input manifest and commit
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$EXPECTED_SOURCE_COMMIT"
+          python3 autocompact95-build/verify_inputs.py
+          printf '%s\n' "$BUILD_INTENT" > out/BUILD_INTENT.txt
+          df -h > out/DISK_BEFORE.txt
+      - name: Select audited Xcode with iOS 26.2 or newer SDK
+        id: xcode
+        run: python3 autocompact95-build/select_xcode.py
+      - name: Install native build tools
+        run: |
+          bash autocompact95-build/run_logged.sh tools brew install ninja llvm libarchive pkg-config meson
+          printf '%s\n' "$(brew --prefix llvm)/bin" >> "$GITHUB_PATH"
+          printf 'PKG_CONFIG_PATH=%s/lib/pkgconfig\n' "$(brew --prefix libarchive)" >> "$GITHUB_ENV"
+      - name: Install exact Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: deps/rclone-mobile/go.mod
+          cache: false
+      - name: Verify Metal compiler
+        run: |
+          bash autocompact95-build/run_logged.sh metal bash -euo pipefail -c '
+            if ! xcrun -sdk iphoneos metal --version; then
+              xcodebuild -downloadComponent MetalToolchain
+            fi
+            xcrun -sdk iphoneos metal --version
+          '
+      - name: Fetch pinned iSH submodule and nested dependencies
+        run: |
+          bash autocompact95-build/run_logged.sh submodules git submodule update --init --recursive -- deps/ish
+          git submodule status --recursive > out/SUBMODULES.txt
+          test "$(git -C deps/ish rev-parse HEAD)" = '0fd17a135e78b7a0cf08a4f5831217bbb76ed22f'
+      - name: Verify Go module closure before native compilation
+        run: |
+          bash autocompact95-build/run_logged.sh go-dependencies bash -euo pipefail -c '
+            cd deps/rclone-mobile
+            go version
+            go mod download
+            go mod verify
+          '
+          git diff --exit-code -- deps/rclone-mobile/go.mod deps/rclone-mobile/go.sum
+      - name: Prepare empty provider customization and clean stale upstream LAME objects
+        run: |
+          cp src/ios/Configs/ProviderCustomization.xcconfig.example src/ios/Configs/ProviderCustomization.xcconfig
+          python3 autocompact95-build/prepare_native.py
+      - name: Build LAME device library from source
+        run: bash autocompact95-build/run_logged.sh lame bash deps/build_lame.sh
+      - name: Build FFmpeg device frameworks from source
+        run: bash autocompact95-build/run_logged.sh ffmpeg bash deps/build_ffmpeg.sh
+      - name: Build iSH device libraries and AOT fallback from source
+        run: bash autocompact95-build/run_logged.sh ish bash deps/build_ish.sh
+      - name: Prepare Alpine 3.21.0 rootfs
+        run: bash autocompact95-build/run_logged.sh rootfs bash deps/prepare_alpine_rootfs.sh 3.21
+      - name: Build Rclone and Tailscale native XCFramework from source
+        run: bash autocompact95-build/run_logged.sh rclone bash deps/build_rclone_ios.sh
+      - name: Resolve and record Swift packages
+        run: |
+          bash autocompact95-build/run_logged.sh swift-dependencies xcodebuild -resolvePackageDependencies -project src/ios/Minis.xcodeproj -scheme Minis -clonedSourcePackagesDirPath "$RUNNER_TEMP/MinisPackages"
+          cp src/ios/Minis.xcodeproj/project.xcworkspace/xcshareddata/swiftpm/Package.resolved out/Package.resolved
+      - name: Verify required native dependency products
+        run: bash autocompact95-build/run_logged.sh dependency-products python3 autocompact95-build/verify_native_products.py
+      - name: Build exact modified Minis device App
+        run: |
+          bash autocompact95-build/run_logged.sh app xcodebuild -project src/ios/Minis.xcodeproj -scheme Minis -configuration Release -destination 'generic/platform=iOS' -derivedDataPath "$RUNNER_TEMP/MinisDerivedData" -clonedSourcePackagesDirPath "$RUNNER_TEMP/MinisPackages" -disableAutomaticPackageResolution -resultBundlePath out/Minis-device.xcresult CODE_SIGNING_ALLOWED=NO CODE_SIGNING_REQUIRED=NO CODE_SIGN_IDENTITY= DEVELOPMENT_TEAM= build
+      - name: Package strictly unsigned arm64 IPA
+        run: |
+          bash autocompact95-build/run_logged.sh package python3 autocompact95-build/package_unsigned.py "$RUNNER_TEMP/MinisDerivedData/Build/Products/Release-iphoneos/Minis.app" out
+          cp autocompact95-build/SOURCE_PROVENANCE.json out/
+          cp autocompact95-build/BUILD_INPUTS.json out/
+      - name: Upload this build IPA and verification
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: Minis-AutoCompact95-unsigned
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 14
+          path: |
+            out/Minis-AutoCompact95-unsigned.ipa
+            out/IPA_VERIFICATION.json
+            out/SHA256SUMS
+            out/SOURCE_PROVENANCE.json
+            out/SOURCE_VERIFICATION.json
+            out/BUILD_INPUTS.json
+      - name: Preserve diagnostics even on failure
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: AutoCompact95-build-diagnostics
+          if-no-files-found: warn
+          compression-level: 6
+          retention-days: 14
+          path: |
+            out/logs/
+            out/*.json
+            out/*.txt
+            out/Package.resolved
+            out/Minis-device.xcresult/
